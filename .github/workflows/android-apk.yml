@@ -16,6 +16,9 @@ jobs:
   build-debug-apk:
     name: Build Debug APK (JDK 11)
     runs-on: ubuntu-latest
+    env:
+      ANDROID_HOME: /usr/local/lib/android/sdk
+      ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
     steps:
       - name: Checkout source
         uses: actions/checkout@v4
@@ -29,13 +32,10 @@ jobs:
           test -s app/src/main/java/com/example/aimoverlay/CrosshairView.kt
           test -s app/src/main/java/com/example/aimoverlay/OverlayService.kt
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-
       - name: Install Android SDK packages
         run: |
-          yes | sdkmanager --licenses >/dev/null
-          sdkmanager --install "platform-tools" "platforms;android-33" "build-tools;33.0.2"
+          yes | "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
+          "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --install "platform-tools" "platforms;android-33" "build-tools;33.0.2"
 
       - name: Set up JDK 11
         uses: actions/setup-java@v4
