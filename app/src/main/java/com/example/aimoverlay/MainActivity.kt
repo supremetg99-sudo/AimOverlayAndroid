@@ -11,16 +11,23 @@ import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import android.view.Gravity
 import android.view.View
 import android.widget.Button
+import android.widget.EditText
 import android.widget.CheckBox
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
+import android.text.Editable
+import android.text.InputType
+import android.text.TextWatcher
+import android.view.MotionEvent
 import android.widget.Toast
 
 class MainActivity : Activity() {
@@ -33,14 +40,16 @@ class MainActivity : Activity() {
     private lateinit var thicknessSeek: SeekBar
     private lateinit var gapSeek: SeekBar
     private lateinit var opacitySeek: SeekBar
-    private lateinit var offsetXSeek: SeekBar
-    private lateinit var offsetYSeek: SeekBar
     private lateinit var sizeValue: TextView
     private lateinit var thicknessValue: TextView
     private lateinit var gapValue: TextView
     private lateinit var opacityValue: TextView
-    private lateinit var offsetXValue: TextView
-    private lateinit var offsetYValue: TextView
+    private lateinit var offsetXValue: EditText
+    private lateinit var offsetYValue: EditText
+    private var positionStepDp = 1
+    private val positionSteps = listOf(1, 5, 10, 50)
+    private val positionStepButtons = mutableListOf<TextView>()
+    private val positionHandler = Handler(Looper.getMainLooper())
     private lateinit var positionStatus: TextView
     private lateinit var outlineCheck: CheckBox
     private lateinit var centerDotCheck: CheckBox
@@ -67,7 +76,7 @@ class MainActivity : Activity() {
     override fun onPause() {
         // Flush the last calibrated coordinates before the user switches to the game or
         // Android moves this activity to the background.
-        if (::offsetXSeek.isInitialized && ::offsetYSeek.isInitialized) {
+        if (::offsetXValue.isInitialized && ::offsetYValue.isInitialized) {
             CrosshairConfig.savePosition(this, config.offsetXDp, config.offsetYDp)
         }
         super.onPause()
@@ -161,24 +170,26 @@ class MainActivity : Activity() {
         val positionPanel = panel()
         positionPanel.addView(sectionTitle("位置调节", "自动记忆上次位置，下次启动悬浮准星时恢复"))
         positionPanel.addView(label("X 轴：左右移动（负数向左，正数向右）", 11f, C_MUTED, false))
-        val xPair = addSlider(
-            positionPanel, "水平偏移", -500, 500, config.offsetXDp, " dp",
-            onTrackingFinished = { CrosshairConfig.savePosition(this, config.offsetXDp, config.offsetYDp) }
-        ) {
-            updateConfig(config.copy(offsetXDp = it))
-        }
-        offsetXSeek = xPair.first
-        offsetXValue = xPair.second
+        offsetXValue = addPositionAdjuster(positionPanel, "水平偏移 X", config.offsetXDp, true)
         positionPanel.addView(label("Y 轴：上下移动（负数向上，正数向下）", 11f, C_MUTED, false).apply {
-            setPadding(0, dp(8), 0, 0)
+            setPadding(0, dp(10), 0, 0)
         })
-        val yPair = addSlider(
-            positionPanel, "垂直偏移", -500, 500, config.offsetYDp, " dp",
-            onTrackingFinished = { CrosshairConfig.savePosition(this, config.offsetXDp, config.offsetYDp) }
-        ) {
-            updateConfig(config.copy(offsetYDp = it))
+        offsetYValue = addPositionAdjuster(positionPanel, "垂直偏移 Y", config.offsetYDp, false)
+        positionPanel.addView(label("调节步长", 11f, C_MUTED, true).apply {
+            setPadding(0, dp(12), 0, dp(6))
+        })
+        val stepRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
         }
-        offsetYSeek = yPair.first
+        positionSteps.forEachIndexed { index, step ->
+            val chip = actionChip(step.toString() + " dp") { setPositionStep(step) }
+            positionStepButtons.add(chip)
+            stepRow.addView(chip, LinearLayout.LayoutParams(0, dp(40), 1f).apply {
+                if (index > 0) leftMargin = dp(7)
+            })
+        }
+        positionPanel.addView(stepRow)
         offsetYValue = yPair.second
         positionStatus = label("已记忆位置：X ${config.offsetXDp} dp · Y ${config.offsetYDp} dp", 11f, C_MINT, true).apply {
             setPadding(0, dp(9), 0, dp(2))
@@ -362,10 +373,9 @@ class MainActivity : Activity() {
         thicknessSeek.progress = config.thicknessDp - 1
         gapSeek.progress = config.gapDp
         opacitySeek.progress = config.opacity - 20
-        offsetXSeek.progress = config.offsetXDp + 500
-        offsetYSeek.progress = config.offsetYDp + 500
-        offsetXValue.text = "${config.offsetXDp} dp"
-        offsetYValue.text = "${config.offsetYDp} dp"
+        setEditTextValue(offsetXValue, config.offsetXDp)
+        setEditTextValue(offsetYValue, config.offsetYDp)
+        refreshPositionStepButtons()
         if (::positionStatus.isInitialized) {
             positionStatus.text = "已记忆位置：X ${config.offsetXDp} dp · Y ${config.offsetYDp} dp"
         }
@@ -437,6 +447,91 @@ class MainActivity : Activity() {
         return seek to value
     }
 
+    private fun addPositionAdjuster(parent: LinearLayout, title: String, current: Int, isX: Boolean): EditText {
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(5), 0, dp(5)) }
+        row.addView(label(title, 12f, C_TEXT, true), LinearLayout.LayoutParams(0, dp(42), 1f))
+        val minus = positionAdjustButton("−")
+        val value = EditText(this).apply {
+            setTextColor(C_MINT); setHintTextColor(C_MUTED); textSize = 17f; gravity = Gravity.CENTER
+            setSingleLine(true); inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_SIGNED
+            setText(current.toString()); background = rounded(C_PANEL_2, 9f); setPadding(dp(5), 0, dp(5), 0)
+            selectAllOnFocus = true; imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_DONE
+            filters = arrayOf(android.text.InputFilter.LengthFilter(5))
+            setOnEditorActionListener { _, actionId, _ ->
+                if (actionId == android.view.inputmethod.EditorInfo.IME_ACTION_DONE) { commitPositionInput(this, isX); clearFocus(); true } else false
+            }
+            addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                    val parsed = s?.toString()?.toIntOrNull() ?: return
+                    val bounded = parsed.coerceIn(-500, 500)
+                    if (isX) updateConfig(config.copy(offsetXDp = bounded)) else updateConfig(config.copy(offsetYDp = bounded))
+                }
+                override fun afterTextChanged(s: Editable?) = Unit
+            })
+            setOnFocusChangeListener { _, hasFocus -> if (!hasFocus) commitPositionInput(this, isX) }
+        }
+        row.addView(minus, LinearLayout.LayoutParams(dp(44), dp(42)).apply { rightMargin = dp(6) })
+        row.addView(value, LinearLayout.LayoutParams(0, dp(42), 1f).apply { rightMargin = dp(6) })
+        val plus = positionAdjustButton("+")
+        row.addView(plus, LinearLayout.LayoutParams(dp(44), dp(42)))
+        attachRepeatAdjust(minus, -1, isX); attachRepeatAdjust(plus, 1, isX)
+        parent.addView(row, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) })
+        return value
+    }
+
+    private fun positionAdjustButton(symbol: String): TextView = label(symbol, 23f, C_MINT, true).apply {
+        gravity = Gravity.CENTER; background = rounded(C_PANEL_2, 10f); isClickable = true; isFocusable = true
+        contentDescription = if (symbol == "+") "增加位置偏移" else "减少位置偏移"
+    }
+
+    private fun attachRepeatAdjust(button: TextView, direction: Int, isX: Boolean) {
+        var repeated = false
+        val task = object : Runnable {
+            override fun run() { repeated = true; changePosition(isX, direction * positionStepDp); positionHandler.postDelayed(this, 85L) }
+        }
+        button.setOnTouchListener { view, event ->
+            when (event.action) {
+                MotionEvent.ACTION_DOWN -> { repeated = false; positionHandler.postDelayed(task, 380L); true }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    positionHandler.removeCallbacks(task)
+                    if (!repeated && event.action == MotionEvent.ACTION_UP) changePosition(isX, direction * positionStepDp)
+                    view.performClick(); true
+                }
+                else -> true
+            }
+        }
+    }
+
+    private fun changePosition(isX: Boolean, delta: Int) {
+        val next = if (isX) (config.offsetXDp + delta).coerceIn(-500, 500) else (config.offsetYDp + delta).coerceIn(-500, 500)
+        if (isX) updateConfig(config.copy(offsetXDp = next)) else updateConfig(config.copy(offsetYDp = next))
+        CrosshairConfig.savePosition(this, config.offsetXDp, config.offsetYDp, commitImmediately = false)
+        if (isX) setEditTextValue(offsetXValue, next) else setEditTextValue(offsetYValue, next)
+    }
+
+    private fun commitPositionInput(input: EditText, isX: Boolean) {
+        val fallback = if (isX) config.offsetXDp else config.offsetYDp
+        val bounded = (input.text.toString().toIntOrNull() ?: fallback).coerceIn(-500, 500)
+        if (isX) updateConfig(config.copy(offsetXDp = bounded)) else updateConfig(config.copy(offsetYDp = bounded))
+        CrosshairConfig.savePosition(this, config.offsetXDp, config.offsetYDp)
+        setEditTextValue(input, bounded)
+    }
+
+    private fun setEditTextValue(input: EditText, value: Int) {
+        val text = value.toString(); if (input.text.toString() != text) input.setText(text)
+        input.setSelection(input.text.length)
+    }
+
+    private fun setPositionStep(step: Int) { positionStepDp = step; refreshPositionStepButtons() }
+
+    private fun refreshPositionStepButtons() {
+        positionStepButtons.forEachIndexed { index, button ->
+            val selected = positionSteps[index] == positionStepDp
+            button.background = rounded(if (selected) C_MINT else C_PANEL_2, 10f)
+            button.setTextColor(if (selected) C_BG else C_TEXT)
+        }
+    }
     private fun checkOption(title: String, checked: Boolean, changed: (Boolean) -> Unit): CheckBox {
         return CheckBox(this).apply {
             text = title
