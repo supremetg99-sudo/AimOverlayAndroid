@@ -190,7 +190,6 @@ class MainActivity : Activity() {
             })
         }
         positionPanel.addView(stepRow)
-        offsetYValue = yPair.second
         positionStatus = label("已记忆位置：X ${config.offsetXDp} dp · Y ${config.offsetYDp} dp", 11f, C_MINT, true).apply {
             setPadding(0, dp(9), 0, dp(2))
         }
