@@ -3,7 +3,9 @@ name: Build AimOverlay APK
 on:
   push:
     paths:
-      - 'source-code.zip'
+      - 'app/**'
+      - '*.gradle.kts'
+      - 'gradle.properties'
       - '.github/workflows/android-apk.yml'
   workflow_dispatch:
 
@@ -18,13 +20,14 @@ jobs:
       - name: Checkout source
         uses: actions/checkout@v4
 
-      - name: Validate source archive
+      - name: Check project files
         run: |
-          test -s source-code.zip
-          unzip -t source-code.zip
-          unzip -q source-code.zip -d work
-          test -f work/AimOverlayAndroid-v1.2-java11/app/build.gradle.kts
-          test -f work/AimOverlayAndroid-v1.2-java11/app/src/main/AndroidManifest.xml
+          test -s app/build.gradle.kts
+          test -s app/src/main/AndroidManifest.xml
+          test -s app/src/main/java/com/example/aimoverlay/MainActivity.kt
+          test -s app/src/main/java/com/example/aimoverlay/CrosshairConfig.kt
+          test -s app/src/main/java/com/example/aimoverlay/CrosshairView.kt
+          test -s app/src/main/java/com/example/aimoverlay/OverlayService.kt
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
@@ -52,11 +55,9 @@ jobs:
           test -x "$ANDROID_SDK_ROOT/build-tools/33.0.2/aapt"
 
       - name: Build APK
-        working-directory: work/AimOverlayAndroid-v1.2-java11
         run: gradle --no-daemon --stacktrace :app:assembleDebug
 
       - name: Verify APK
-        working-directory: work/AimOverlayAndroid-v1.2-java11
         run: |
           APK="app/build/outputs/apk/debug/app-debug.apk"
           test -s "$APK"
@@ -68,6 +69,6 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: AimOverlay-v1.2-debug-apk
-          path: work/AimOverlayAndroid-v1.2-java11/app/build/outputs/apk/debug/app-debug.apk
+          path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 14
