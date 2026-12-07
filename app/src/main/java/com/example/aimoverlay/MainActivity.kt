@@ -455,7 +455,7 @@ class MainActivity : Activity() {
             setTextColor(C_MINT); setHintTextColor(C_MUTED); textSize = 17f; gravity = Gravity.CENTER
             setSingleLine(true); inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_SIGNED
             setText(current.toString()); background = rounded(C_PANEL_2, 9f); setPadding(dp(5), 0, dp(5), 0)
-            selectAllOnFocus = true; imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_DONE
+            setSelectAllOnFocus(true); imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_DONE
             filters = arrayOf(android.text.InputFilter.LengthFilter(5))
             setOnEditorActionListener { _, actionId, _ ->
                 if (actionId == android.view.inputmethod.EditorInfo.IME_ACTION_DONE) { commitPositionInput(this, isX); clearFocus(); true } else false
