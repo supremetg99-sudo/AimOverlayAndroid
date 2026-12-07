@@ -454,7 +454,7 @@ class MainActivity : Activity() {
         background = rounded(C_PANEL_2, 11f)
         isClickable = true
         isFocusable = true
-        setOnClickListener(action)
+        setOnClickListener { action() }
     }
 
     private fun sectionTitle(title: String, subtitle: String): View {
