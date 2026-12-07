@@ -15,17 +15,25 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Set up JDK 11
+      # Current Android command-line tools require JDK 17 even though
+      # this project's Gradle/AGP build itself remains JDK 11 compatible.
+      - name: Set up JDK 17 for Android SDK tools
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '11'
+          java-version: '17'
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
 
       - name: Install Android SDK packages
         run: sdkmanager "platform-tools" "platforms;android-33" "build-tools;33.0.2"
+
+      - name: Switch to JDK 11 for Gradle build
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '11'
 
       - name: Set up Gradle 7.6
         uses: gradle/actions/setup-gradle@v4
