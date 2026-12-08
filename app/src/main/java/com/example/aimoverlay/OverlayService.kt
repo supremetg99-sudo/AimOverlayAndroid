@@ -6,21 +6,41 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
+import android.content.res.Configuration
 import android.graphics.PixelFormat
+import android.graphics.Point
+import android.hardware.display.DisplayManager
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.provider.Settings
 import android.view.Gravity
 import android.view.WindowManager
 
 class OverlayService : Service() {
     private lateinit var windowManager: WindowManager
+    private lateinit var displayManager: DisplayManager
     private var crosshairView: CrosshairView? = null
     private var overlayParams: WindowManager.LayoutParams? = null
+
+    private val displayListener = object : DisplayManager.DisplayListener {
+        override fun onDisplayAdded(displayId: Int) = Unit
+        override fun onDisplayRemoved(displayId: Int) = Unit
+        override fun onDisplayChanged(displayId: Int) {
+            if (displayId == windowManager.defaultDisplay.displayId) {
+                // Games can switch display mode / orientation after launch. Re-anchor
+                // the overlay to the physical display center instead of the app content area.
+                applySavedConfigAndPosition()
+            }
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
+        displayManager = getSystemService(DISPLAY_SERVICE) as DisplayManager
+        displayManager.registerDisplayListener(displayListener, Handler(Looper.getMainLooper()))
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -66,24 +86,40 @@ class OverlayService : Service() {
         return START_STICKY
     }
 
+    private fun displaySize(): Point {
+        val size = Point()
+        @Suppress("DEPRECATION")
+        windowManager.defaultDisplay.getRealSize(size)
+        return size
+    }
+
     private fun applySavedConfigAndPosition() {
         val latest = CrosshairConfig.load(this)
         val view = crosshairView ?: return
         view.config = latest
         val params = overlayParams ?: return
-        params.x = (latest.offsetXDp * resources.displayMetrics.density).toInt()
-        params.y = (latest.offsetYDp * resources.displayMetrics.density).toInt()
+        val screen = displaySize()
+        val density = resources.displayMetrics.density
+        val viewSize = params.width
+        // With TOP|LEFT gravity, x/y are absolute offsets from the full-screen
+        // origin. This avoids CENTER gravity being recalculated against changing
+        // system-bar / immersive-game insets.
+        params.x = (screen.x / 2f - viewSize / 2f + latest.offsetXDp * density).toInt()
+        params.y = (screen.y / 2f - viewSize / 2f + latest.offsetYDp * density).toInt()
         try {
             windowManager.updateViewLayout(view, params)
         } catch (_: IllegalArgumentException) {
+            // The view may be between removal and recreation.
         }
     }
 
     private fun ensureOverlay() {
         if (crosshairView != null) return
         val currentConfig = CrosshairConfig.load(this)
+        val density = resources.displayMetrics.density
+        val size = (160f * density).toInt()
+        val screen = displaySize()
         val view = CrosshairView(this).apply { config = currentConfig }
-        val size = (160f * resources.displayMetrics.density).toInt()
         val params = WindowManager.LayoutParams(
             size,
             size,
@@ -94,14 +130,19 @@ class OverlayService : Service() {
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
         ).apply {
-            gravity = Gravity.CENTER
+            gravity = Gravity.TOP or Gravity.LEFT
             alpha = 0.8f
-            x = (currentConfig.offsetXDp * resources.displayMetrics.density).toInt()
-            y = (currentConfig.offsetYDp * resources.displayMetrics.density).toInt()
+            x = (screen.x / 2f - size / 2f + currentConfig.offsetXDp * density).toInt()
+            y = (screen.y / 2f - size / 2f + currentConfig.offsetYDp * density).toInt()
         }
         windowManager.addView(view, params)
         crosshairView = view
         overlayParams = params
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        applySavedConfigAndPosition()
     }
 
     private fun removeOverlay() {
@@ -150,6 +191,7 @@ class OverlayService : Service() {
     }
 
     override fun onDestroy() {
+        displayManager.unregisterDisplayListener(displayListener)
         removeOverlay()
         CrosshairConfig.setEnabled(this, false)
         super.onDestroy()
