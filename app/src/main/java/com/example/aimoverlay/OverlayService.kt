@@ -7,8 +7,10 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
 import android.content.res.Configuration
+import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Point
+import android.graphics.drawable.GradientDrawable
 import android.hardware.display.DisplayManager
 import android.os.Build
 import android.os.Handler
@@ -16,22 +18,30 @@ import android.os.IBinder
 import android.os.Looper
 import android.provider.Settings
 import android.view.Gravity
+import android.view.MotionEvent
+import android.view.View
 import android.view.WindowManager
+import android.widget.FrameLayout
+import android.widget.TextView
 
 class OverlayService : Service() {
     private lateinit var windowManager: WindowManager
     private lateinit var displayManager: DisplayManager
     private var crosshairView: CrosshairView? = null
     private var overlayParams: WindowManager.LayoutParams? = null
+    private var controlView: FrameLayout? = null
+    private var controlParams: WindowManager.LayoutParams? = null
+    private var controlExpanded = false
+    private val controlHandler = Handler(Looper.getMainLooper())
+    private var positionStepDp = 1
 
     private val displayListener = object : DisplayManager.DisplayListener {
         override fun onDisplayAdded(displayId: Int) = Unit
         override fun onDisplayRemoved(displayId: Int) = Unit
         override fun onDisplayChanged(displayId: Int) {
             if (displayId == windowManager.defaultDisplay.displayId) {
-                // Games can switch display mode / orientation after launch. Re-anchor
-                // the overlay to the physical display center instead of the app content area.
                 applySavedConfigAndPosition()
+                repositionControl()
             }
         }
     }
@@ -68,6 +78,7 @@ class OverlayService : Service() {
         startForeground(NOTIFICATION_ID, notification)
         try {
             ensureOverlay()
+            ensureControlOverlay()
             applySavedConfigAndPosition()
             CrosshairConfig.setEnabled(this, true)
         } catch (_: SecurityException) {
@@ -86,6 +97,8 @@ class OverlayService : Service() {
         return START_STICKY
     }
 
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density + 0.5f).toInt()
+
     private fun displaySize(): Point {
         val size = Point()
         @Suppress("DEPRECATION")
@@ -101,9 +114,7 @@ class OverlayService : Service() {
         val screen = displaySize()
         val density = resources.displayMetrics.density
         val viewSize = params.width
-        // With TOP|LEFT gravity, x/y are absolute offsets from the full-screen
-        // origin. This avoids CENTER gravity being recalculated against changing
-        // system-bar / immersive-game insets.
+        // TOP|LEFT anchors the crosshair to the physical display, independent of game insets.
         params.x = (screen.x / 2f - viewSize / 2f + latest.offsetXDp * density).toInt()
         params.y = (screen.y / 2f - viewSize / 2f + latest.offsetYDp * density).toInt()
         try {
@@ -121,8 +132,7 @@ class OverlayService : Service() {
         val screen = displaySize()
         val view = CrosshairView(this).apply { config = currentConfig }
         val params = WindowManager.LayoutParams(
-            size,
-            size,
+            size, size,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
@@ -140,17 +150,195 @@ class OverlayService : Service() {
         overlayParams = params
     }
 
-    override fun onConfigurationChanged(newConfig: Configuration) {
-        super.onConfigurationChanged(newConfig)
+    /**
+     * A separate touchable overlay is used for the in-game D-pad. The crosshair
+     * itself remains NOT_TOUCHABLE, so only the small control panel intercepts touches.
+     */
+    private fun ensureControlOverlay() {
+        if (controlView != null) return
+        val panelSize = dp(176)
+        val handleSize = dp(48)
+        val panel = FrameLayout(this).apply {
+            background = rounded(Color.argb(218, 18, 25, 34), 88f)
+            clipChildren = false
+            clipToPadding = false
+        }
+
+        fun addDirection(label: String, gravity: Int, dx: Int, dy: Int) {
+            val button = controlButton(label, 1).apply {
+                contentDescription = when (label) {
+                    "↑" -> "准星向上移动"
+                    "↓" -> "准星向下移动"
+                    "←" -> "准星向左移动"
+                    else -> "准星向右移动"
+                }
+            }
+            attachNudge(button, dx, dy)
+            val lp = FrameLayout.LayoutParams(dp(48), dp(48), gravity)
+            when (gravity) {
+                Gravity.TOP or Gravity.CENTER_HORIZONTAL -> lp.topMargin = dp(8)
+                Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL -> lp.bottomMargin = dp(8)
+                Gravity.CENTER_VERTICAL or Gravity.LEFT -> lp.leftMargin = dp(8)
+                Gravity.CENTER_VERTICAL or Gravity.RIGHT -> lp.rightMargin = dp(8)
+            }
+            panel.addView(button, lp)
+        }
+
+        addDirection("↑", Gravity.TOP or Gravity.CENTER_HORIZONTAL, 0, -1)
+        addDirection("↓", Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL, 0, 1)
+        addDirection("←", Gravity.CENTER_VERTICAL or Gravity.LEFT, -1, 0)
+        addDirection("→", Gravity.CENTER_VERTICAL or Gravity.RIGHT, 1, 0)
+
+        val reset = controlButton("归中", 11).apply {
+            contentDescription = "将准星恢复到屏幕中心"
+            setOnClickListener { setCrosshairPosition(0, 0) }
+        }
+        panel.addView(reset, FrameLayout.LayoutParams(dp(52), dp(42), Gravity.CENTER))
+
+        val close = TextView(this).apply {
+            text = "×"
+            textSize = 20f
+            gravity = Gravity.CENTER
+            setTextColor(Color.WHITE)
+            background = rounded(Color.argb(180, 65, 76, 89), 20f)
+            setOnClickListener { setControlExpanded(false) }
+            contentDescription = "收起轮盘"
+        }
+        panel.addView(close, FrameLayout.LayoutParams(dp(30), dp(30), Gravity.TOP or Gravity.RIGHT).apply {
+            topMargin = dp(4); rightMargin = dp(4)
+        })
+
+        val handle = TextView(this).apply {
+            text = "⊕"
+            textSize = 27f
+            gravity = Gravity.CENTER
+            setTextColor(Color.rgb(130, 247, 166))
+            background = rounded(Color.argb(230, 18, 25, 34), 28f)
+            setOnClickListener { setControlExpanded(true) }
+            contentDescription = "打开准星位置调节轮盘"
+        }
+        val root = FrameLayout(this)
+        root.addView(panel, FrameLayout.LayoutParams(panelSize, panelSize))
+        root.addView(handle, FrameLayout.LayoutParams(handleSize, handleSize))
+        panel.visibility = View.GONE
+
+        val params = WindowManager.LayoutParams(
+            handleSize, handleSize,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.BOTTOM or Gravity.RIGHT
+            x = dp(18)
+            y = dp(92)
+        }
+        windowManager.addView(root, params)
+        controlView = root
+        controlParams = params
+    }
+
+    private fun controlButton(label: String, textSize: Int): TextView = TextView(this).apply {
+        text = label
+        this.textSize = textSize.toFloat()
+        gravity = Gravity.CENTER
+        setTextColor(Color.WHITE)
+        background = rounded(Color.argb(235, 48, 61, 74), 26f)
+        isClickable = true
+        isFocusable = false
+    }
+
+    private fun rounded(color: Int, radiusDp: Float): GradientDrawable =
+        GradientDrawable().apply { setColor(color); cornerRadius = dp(radiusDp.toInt()).toFloat() }
+
+    private fun attachNudge(button: View, dx: Int, dy: Int) {
+        var repeated = false
+        val repeatTask = object : Runnable {
+            override fun run() {
+                repeated = true
+                nudgeCrosshair(dx, dy)
+                controlHandler.postDelayed(this, 90L)
+            }
+        }
+        button.setOnTouchListener { view, event ->
+            when (event.action) {
+                MotionEvent.ACTION_DOWN -> {
+                    repeated = false
+                    controlHandler.postDelayed(repeatTask, 380L)
+                    true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    controlHandler.removeCallbacks(repeatTask)
+                    if (!repeated && event.action == MotionEvent.ACTION_UP) nudgeCrosshair(dx, dy)
+                    if (event.action == MotionEvent.ACTION_UP) view.performClick()
+                    true
+                }
+                else -> true
+            }
+        }
+    }
+
+    private fun nudgeCrosshair(dx: Int, dy: Int) {
+        val current = CrosshairConfig.load(this)
+        setCrosshairPosition(
+            (current.offsetXDp + dx * positionStepDp).coerceIn(-500, 500),
+            (current.offsetYDp + dy * positionStepDp).coerceIn(-500, 500)
+        )
+    }
+
+    private fun setCrosshairPosition(xDp: Int, yDp: Int) {
+        CrosshairConfig.savePosition(this, xDp, yDp, commitImmediately = false)
         applySavedConfigAndPosition()
     }
 
+    private fun setControlExpanded(expanded: Boolean) {
+        val root = controlView ?: return
+        val params = controlParams ?: return
+        if (controlExpanded == expanded) return
+        controlExpanded = expanded
+        val panel = root.getChildAt(0)
+        val handle = root.getChildAt(1)
+        if (expanded) {
+            panel.visibility = View.VISIBLE
+            handle.visibility = View.GONE
+            params.width = dp(176)
+            params.height = dp(176)
+        } else {
+            panel.visibility = View.GONE
+            handle.visibility = View.VISIBLE
+            params.width = dp(48)
+            params.height = dp(48)
+        }
+        try {
+            windowManager.updateViewLayout(root, params)
+        } catch (_: IllegalArgumentException) { }
+    }
+
+    private fun repositionControl() {
+        val params = controlParams ?: return
+        try {
+            windowManager.updateViewLayout(controlView, params)
+        } catch (_: IllegalArgumentException) { }
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        applySavedConfigAndPosition()
+        repositionControl()
+    }
+
     private fun removeOverlay() {
+        controlView?.let {
+            controlHandler.removeCallbacksAndMessages(null)
+            try { windowManager.removeView(it) } catch (_: IllegalArgumentException) { }
+        }
+        controlView = null
+        controlParams = null
+        controlExpanded = false
+
         crosshairView?.let {
-            try {
-                windowManager.removeView(it)
-            } catch (_: IllegalArgumentException) {
-            }
+            try { windowManager.removeView(it) } catch (_: IllegalArgumentException) { }
         }
         crosshairView = null
         overlayParams = null
@@ -183,7 +371,7 @@ class OverlayService : Service() {
         return builder
             .setSmallIcon(android.R.drawable.ic_menu_compass)
             .setContentTitle("Aim Overlay 正在运行")
-            .setContentText("FPS 准星已显示 · 点击停止可关闭悬浮层")
+            .setContentText("游戏内可通过悬浮轮盘微调准星位置")
             .setContentIntent(openApp)
             .setOngoing(true)
             .addAction(android.R.drawable.ic_media_pause, "停止准星", stop)
