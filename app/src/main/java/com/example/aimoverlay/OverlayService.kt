@@ -34,6 +34,7 @@ class OverlayService : Service() {
     private var controlExpanded = false
     private val controlHandler = Handler(Looper.getMainLooper())
     private val autoCollapseTask = Runnable { setControlExpanded(false) }
+    private val autoHideHandleTask = Runnable { if (!controlExpanded) controlView?.visibility = View.GONE }
     private var positionStepDp = 1
 
     private val displayListener = object : DisplayManager.DisplayListener {
@@ -81,6 +82,11 @@ class OverlayService : Service() {
             ensureOverlay()
             ensureControlOverlay()
             applySavedConfigAndPosition()
+            if (intent?.action == ACTION_SHOW_CONTROL) {
+                showControlEntry()
+            } else {
+                scheduleHandleAutoHide(5_000L)
+            }
             CrosshairConfig.setEnabled(this, true)
         } catch (_: SecurityException) {
             CrosshairConfig.setEnabled(this, false)
@@ -207,8 +213,8 @@ class OverlayService : Service() {
             background = rounded(Color.argb(235, 86, 101, 118), 18f)
             isClickable = true
             isFocusable = false
-            setOnClickListener { setControlExpanded(false) }
-            contentDescription = "收起位置调节轮盘"
+            setOnClickListener { hideControlEntry() }
+            contentDescription = "关闭准星调节悬浮入口"
         }
         panel.addView(close, FrameLayout.LayoutParams(dp(64), dp(40), Gravity.TOP or Gravity.RIGHT).apply {
             topMargin = dp(6); rightMargin = dp(6)
@@ -243,6 +249,7 @@ class OverlayService : Service() {
         windowManager.addView(root, params)
         controlView = root
         controlParams = params
+        scheduleHandleAutoHide(5_000L)
     }
 
     private fun controlButton(label: String, textSize: Int): TextView = TextView(this).apply {
@@ -314,6 +321,8 @@ class OverlayService : Service() {
             handle.visibility = View.GONE
             params.width = dp(176)
             params.height = dp(176)
+            controlHandler.removeCallbacks(autoHideHandleTask)
+            root.visibility = View.VISIBLE
             scheduleAutoCollapse()
         } else {
             controlHandler.removeCallbacks(autoCollapseTask)
@@ -321,16 +330,37 @@ class OverlayService : Service() {
             handle.visibility = View.VISIBLE
             params.width = dp(48)
             params.height = dp(48)
+            scheduleHandleAutoHide(2_000L)
         }
         try {
             windowManager.updateViewLayout(root, params)
         } catch (_: IllegalArgumentException) { }
     }
 
-    /** Collapse the full D-pad after inactivity so it cannot remain over the game. */
+    /** Collapse the D-pad after inactivity, then hide its launcher handle. */
     private fun scheduleAutoCollapse() {
         controlHandler.removeCallbacks(autoCollapseTask)
         if (controlExpanded) controlHandler.postDelayed(autoCollapseTask, 8_000L)
+    }
+
+    private fun scheduleHandleAutoHide(delayMs: Long) {
+        controlHandler.removeCallbacks(autoHideHandleTask)
+        if (!controlExpanded) controlHandler.postDelayed(autoHideHandleTask, delayMs)
+    }
+
+    private fun showControlEntry() {
+        val root = controlView ?: return
+        controlHandler.removeCallbacks(autoHideHandleTask)
+        root.visibility = View.VISIBLE
+        if (controlExpanded) setControlExpanded(false)
+        scheduleHandleAutoHide(8_000L)
+    }
+
+    private fun hideControlEntry() {
+        if (controlExpanded) setControlExpanded(false)
+        controlHandler.removeCallbacks(autoHideHandleTask)
+        controlHandler.removeCallbacks(autoCollapseTask)
+        controlView?.visibility = View.GONE
     }
 
     private fun repositionControl() {
@@ -380,6 +410,10 @@ class OverlayService : Service() {
             this, 2, Intent(this, OverlayService::class.java).setAction(ACTION_STOP),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
+        val showControl = PendingIntent.getService(
+            this, 3, Intent(this, OverlayService::class.java).setAction(ACTION_SHOW_CONTROL),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
         val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             Notification.Builder(this, CHANNEL_ID)
         } else {
@@ -392,6 +426,7 @@ class OverlayService : Service() {
             .setContentText("游戏内可通过悬浮轮盘微调准星位置")
             .setContentIntent(openApp)
             .setOngoing(true)
+            .addAction(android.R.drawable.ic_menu_edit, "显示调节入口", showControl)
             .addAction(android.R.drawable.ic_media_pause, "停止准星", stop)
             .build()
     }
@@ -408,6 +443,7 @@ class OverlayService : Service() {
     companion object {
         const val ACTION_STOP = "com.example.aimoverlay.ACTION_STOP"
         const val ACTION_UPDATE = "com.example.aimoverlay.ACTION_UPDATE"
+        const val ACTION_SHOW_CONTROL = "com.example.aimoverlay.ACTION_SHOW_CONTROL"
         private const val CHANNEL_ID = "aim_overlay_channel"
         private const val NOTIFICATION_ID = 501
     }
