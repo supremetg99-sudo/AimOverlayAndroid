@@ -33,6 +33,7 @@ class OverlayService : Service() {
     private var controlParams: WindowManager.LayoutParams? = null
     private var controlExpanded = false
     private val controlHandler = Handler(Looper.getMainLooper())
+    private val autoCollapseTask = Runnable { setControlExpanded(false) }
     private var positionStepDp = 1
 
     private val displayListener = object : DisplayManager.DisplayListener {
@@ -191,21 +192,26 @@ class OverlayService : Service() {
 
         val reset = controlButton("归中", 11).apply {
             contentDescription = "将准星恢复到屏幕中心"
-            setOnClickListener { setCrosshairPosition(0, 0) }
+            setOnClickListener {
+                setCrosshairPosition(0, 0)
+                scheduleAutoCollapse()
+            }
         }
         panel.addView(reset, FrameLayout.LayoutParams(dp(52), dp(42), Gravity.CENTER))
 
         val close = TextView(this).apply {
-            text = "×"
-            textSize = 20f
+            text = "收起 ×"
+            textSize = 13f
             gravity = Gravity.CENTER
             setTextColor(Color.WHITE)
-            background = rounded(Color.argb(180, 65, 76, 89), 20f)
+            background = rounded(Color.argb(235, 86, 101, 118), 18f)
+            isClickable = true
+            isFocusable = false
             setOnClickListener { setControlExpanded(false) }
-            contentDescription = "收起轮盘"
+            contentDescription = "收起位置调节轮盘"
         }
-        panel.addView(close, FrameLayout.LayoutParams(dp(30), dp(30), Gravity.TOP or Gravity.RIGHT).apply {
-            topMargin = dp(4); rightMargin = dp(4)
+        panel.addView(close, FrameLayout.LayoutParams(dp(64), dp(40), Gravity.TOP or Gravity.RIGHT).apply {
+            topMargin = dp(6); rightMargin = dp(6)
         })
 
         val handle = TextView(this).apply {
@@ -264,6 +270,7 @@ class OverlayService : Service() {
         button.setOnTouchListener { view, event ->
             when (event.action) {
                 MotionEvent.ACTION_DOWN -> {
+                    controlHandler.removeCallbacks(autoCollapseTask)
                     repeated = false
                     controlHandler.postDelayed(repeatTask, 380L)
                     true
@@ -271,7 +278,10 @@ class OverlayService : Service() {
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     controlHandler.removeCallbacks(repeatTask)
                     if (!repeated && event.action == MotionEvent.ACTION_UP) nudgeCrosshair(dx, dy)
-                    if (event.action == MotionEvent.ACTION_UP) view.performClick()
+                    if (event.action == MotionEvent.ACTION_UP) {
+                        view.performClick()
+                        scheduleAutoCollapse()
+                    }
                     true
                 }
                 else -> true
@@ -304,7 +314,9 @@ class OverlayService : Service() {
             handle.visibility = View.GONE
             params.width = dp(176)
             params.height = dp(176)
+            scheduleAutoCollapse()
         } else {
+            controlHandler.removeCallbacks(autoCollapseTask)
             panel.visibility = View.GONE
             handle.visibility = View.VISIBLE
             params.width = dp(48)
@@ -313,6 +325,12 @@ class OverlayService : Service() {
         try {
             windowManager.updateViewLayout(root, params)
         } catch (_: IllegalArgumentException) { }
+    }
+
+    /** Collapse the full D-pad after inactivity so it cannot remain over the game. */
+    private fun scheduleAutoCollapse() {
+        controlHandler.removeCallbacks(autoCollapseTask)
+        if (controlExpanded) controlHandler.postDelayed(autoCollapseTask, 8_000L)
     }
 
     private fun repositionControl() {
